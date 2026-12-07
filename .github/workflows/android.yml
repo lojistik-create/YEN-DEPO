@@ -13,7 +13,905 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
           PL=$(ls -d $ANDROID_HOME/platforms/android-* | tail -n 1)/android.jar
-          mkdir -p obj bin
+          rm -rf src res obj bin AndroidManifest.xml
+          mkdir -p src/com/hero/overlay res/drawable obj bin
+          echo 'iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAMAAADVRocKAAAADFBMVEUAAAAeUBRVvi3///82DpuuAAAAAXRSTlMAQObYZgAAAT1JREFUaN7tmsESwjAIRAv5/3/2YA/aEgpkN9pOuGbmvWFiq7Bu26pVe8m5qHCkRPzi0kcdFk1xigP4WMMKD25I6nj1q6iI4r8UBb7GKmuQJD/bRBqfbKLETxiK/LChiv9QRASqAwYeP2AY5F8aBCQQWgMXLQD4rgHC9wxsAYjfN6D4u4HXQK8FHL/TQkfQ3mVyumeWwOebBufMMNiC1voU7+wssK+4tT7FOzOu+bKBnECfJxCKQOIf0rRA/0RQfg7CguqTHBfU3kUZAeiF+gyBKtyw7mAJluAkEDRfNl4LwS/92wmEdwXoFsI/fpEDwq8GELCAOaPRp0z+nHz/VQJ/28LfF/E3XvSdHX/ryN+b8je/9N01f/vOzw/4CQg/w5mQQvFzNH4SOCHL5KexE/LkCYn4jEx/wr8SVnHrBbnNK4U60a0AAAAAAElFTkSuQmCC' | base64 -d > res/drawable/icon.png
+          cat > AndroidManifest.xml <<'HEROEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hero.overlay">
+              <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+              <application android:label="Hero Overlay" android:icon="@drawable/icon">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".OverlayService" android:exported="false"/>
+              </application>
+          </manifest>
+          HEROEOF
+          cat > src/com/hero/overlay/HeroView.java <<'HEROEOF'
+          package com.hero.overlay;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.graphics.RectF;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import java.util.Random;
+          /**
+           * Ekranin ustunde gezen, cizgisel govdeli + emoji kafali kahraman.
+           * Tum cizim "saga bakiyor" varsayimiyla yapilir; sola donerken tuval aynalanir (yazilar tekrar duzeltilir).
+           */
+          public class HeroView extends View {
+              static final int IDLE = 0, WALK = 1, RUN = 2, AIR = 3, DRAG = 4;
+              static final int OUT = 0xFF1B1B2F;
+              static final float PI = (float) Math.PI;
+              private final Heroes.Hero hero;
+              private final WindowManager wm;
+              private final WindowManager.LayoutParams lp;
+              private final float dp;
+              private final int sw, sh, W, H, groundY;
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Path path = new Path();
+              private final RectF rf = new RectF();
+              private final Random rnd = new Random();
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private int state = AIR;
+              private float t, faz, tmr = 1f, x, y, vy, airVx, dir = 1f, crouch;
+              private boolean panic, running, moved;
+              private float downDx, downDy, downX, downY;
+              private long last;
+              private float s;          // temel birim (px)
+              private float ex, ey;     // son cizilen uzvun ucu
+              private final Runnable tick = new Runnable() {
+                  @Override public void run() {
+                      if (!running) return;
+                      long now = System.nanoTime();
+                      float dt = Math.min(0.05f, (now - last) / 1e9f);
+                      last = now;
+                      step(dt);
+                      invalidate();
+                      handler.postDelayed(this, 16);
+                  }
+              };
+              public HeroView(Context ctx, Heroes.Hero hero, WindowManager wm) {
+                  super(ctx);
+                  this.hero = hero;
+                  this.wm = wm;
+                  dp = ctx.getResources().getDisplayMetrics().density;
+                  sw = ctx.getResources().getDisplayMetrics().widthPixels;
+                  sh = ctx.getResources().getDisplayMetrics().heightPixels;
+                  W = (int) (120 * dp);
+                  H = (int) (190 * dp);
+                  groundY = sh - H - (int) (56 * dp);
+                  p.setStrokeCap(Paint.Cap.ROUND);
+                  p.setStrokeJoin(Paint.Join.ROUND);
+                  tp.setTextAlign(Paint.Align.CENTER);
+                  int type = Build.VERSION.SDK_INT >= 26
+                          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                          : WindowManager.LayoutParams.TYPE_PHONE;
+                  lp = new WindowManager.LayoutParams(W, H, type,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                  | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                  | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                                  | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                          PixelFormat.TRANSLUCENT);
+                  lp.gravity = android.view.Gravity.TOP | android.view.Gravity.START;
+                  x = rnd.nextInt(Math.max(1, sw - W));
+                  y = groundY - 220 * dp;       // yukaridan dusarak gelsin
+                  dir = rnd.nextBoolean() ? 1f : -1f;
+                  lp.x = (int) x;
+                  lp.y = (int) y;
+              }
+              public void attach() {
+                  wm.addView(this, lp);
+              }
+              public void detach() {
+                  stop();
+                  try { wm.removeView(this); } catch (Exception ignored) { }
+              }
+              @Override protected void onAttachedToWindow() {
+                  super.onAttachedToWindow();
+                  running = true;
+                  last = System.nanoTime();
+                  handler.post(tick);
+              }
+              @Override protected void onDetachedFromWindow() {
+                  super.onDetachedFromWindow();
+                  stop();
+              }
+              private void stop() {
+                  running = false;
+                  handler.removeCallbacksAndMessages(null);
+              }
+              /** Panik: zipla ve hizla kos. */
+              public void panik() {
+                  if (state == DRAG) return;
+                  panic = true;
+                  dir = rnd.nextBoolean() ? 1f : -1f;
+                  if (state != AIR) {
+                      vy = -520 * dp;
+                      airVx = dir * 230 * dp;
+                      state = AIR;
+                  }
+              }
+              // ------------------------------------------------------------------ davranis
+              private void move(float d) {
+                  x += dir * d;
+                  float maxX = sw - W;
+                  if (x < 0) { x = 0; dir = 1f; }
+                  else if (x > maxX) { x = maxX; dir = -1f; }
+              }
+              private void step(float dt) {
+                  t += dt;
+                  tmr -= dt;
+                  crouch = Math.max(0f, crouch - dt * 3f);
+                  switch (state) {
+                      case IDLE:
+                          if (tmr <= 0) {
+                              if (rnd.nextInt(100) < 75) {
+                                  dir = rnd.nextBoolean() ? 1f : -1f;
+                                  state = WALK;
+                                  tmr = 2f + rnd.nextFloat() * 4f;
+                              } else {
+                                  tmr = 1.5f + rnd.nextFloat() * 2.5f;
+                              }
+                          }
+                          break;
+                      case WALK:
+                          move(70 * dp * dt);
+                          faz += dt * 8f;
+                          if (tmr <= 0) { state = IDLE; tmr = 1.5f + rnd.nextFloat() * 3f; }
+                          break;
+                      case RUN:
+                          move(230 * dp * dt);
+                          faz += dt * 18f;
+                          if (tmr <= 0) { state = WALK; tmr = 2f; }
+                          break;
+                      case AIR:
+                          x += airVx * dt;
+                          if (x < 0) { x = 0; airVx = -airVx; dir = 1f; }
+                          if (x > sw - W) { x = sw - W; airVx = -airVx; dir = -1f; }
+                          y += vy * dt;
+                          vy += 2200 * dp * dt;
+                          faz += dt * 4f;
+                          if (y >= groundY) {
+                              y = groundY;
+                              if (vy > 400 * dp) crouch = 1f;
+                              vy = 0;
+                              if (panic) { panic = false; state = RUN; tmr = 3f + rnd.nextFloat() * 2f; }
+                              else { state = IDLE; tmr = 0.5f; }
+                          }
+                          break;
+                      default:
+                          break;
+                  }
+                  applyPos();
+              }
+              private void applyPos() {
+                  int nx = (int) x, ny = (int) y;
+                  if (nx != lp.x || ny != lp.y) {
+                      lp.x = nx;
+                      lp.y = ny;
+                      try { wm.updateViewLayout(this, lp); } catch (Exception ignored) { }
+                  }
+              }
+              @Override public boolean onTouchEvent(MotionEvent ev) {
+                  switch (ev.getActionMasked()) {
+                      case MotionEvent.ACTION_DOWN:
+                          downDx = ev.getRawX() - x;
+                          downDy = ev.getRawY() - y;
+                          downX = ev.getRawX();
+                          downY = ev.getRawY();
+                          moved = false;
+                          return true;
+                      case MotionEvent.ACTION_MOVE:
+                          if (!moved && Math.hypot(ev.getRawX() - downX, ev.getRawY() - downY) > 8 * dp) {
+                              moved = true;
+                              state = DRAG;
+                              panic = false;
+                          }
+                          if (moved) {
+                              x = Math.max(0, Math.min(sw - W, ev.getRawX() - downDx));
+                              y = Math.max(0, Math.min(groundY, ev.getRawY() - downDy));
+                              applyPos();
+                          }
+                          return true;
+                      case MotionEvent.ACTION_UP:
+                      case MotionEvent.ACTION_CANCEL:
+                          if (moved) {
+                              state = AIR; vy = 0; airVx = 0;
+                          } else if (ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                              performClick();
+                              if (state != AIR) {
+                                  airVx = state == WALK ? dir * 70 * dp : 0;
+                                  vy = -700 * dp;
+                                  state = AIR;
+                              }
+                          }
+                          return true;
+                      default:
+                          return true;
+                  }
+              }
+              @Override public boolean performClick() { return super.performClick(); }
+              // ------------------------------------------------------------------ yardimcilar
+              private static float sin(float a) { return (float) Math.sin(a); }
+              private static float cos(float a) { return (float) Math.cos(a); }
+              private static int shade(int c, float f) {
+                  int r = (int) (((c >> 16) & 0xFF) * f), g = (int) (((c >> 8) & 0xFF) * f), b = (int) ((c & 0xFF) * f);
+                  return 0xFF000000 | (Math.min(255, r) << 16) | (Math.min(255, g) << 8) | Math.min(255, b);
+              }
+              private static int mix(int a, int b, float t) {
+                  int r = (int) (((a >> 16) & 0xFF) * (1 - t) + ((b >> 16) & 0xFF) * t);
+                  int g = (int) (((a >> 8) & 0xFF) * (1 - t) + ((b >> 8) & 0xFF) * t);
+                  int bl = (int) ((a & 0xFF) * (1 - t) + (b & 0xFF) * t);
+                  return 0xFF000000 | (r << 16) | (g << 8) | bl;
+              }
+              private void fillOutPath(Canvas c, int col) {
+                  p.setStyle(Paint.Style.FILL); p.setColor(col); c.drawPath(path, p);
+                  p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.14f * s); p.setColor(OUT); c.drawPath(path, p);
+              }
+              private void fillOutOval(Canvas c, float l, float t_, float r, float b, int col) {
+                  rf.set(l, t_, r, b);
+                  p.setStyle(Paint.Style.FILL); p.setColor(col); c.drawOval(rf, p);
+                  p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.14f * s); p.setColor(OUT); c.drawOval(rf, p);
+              }
+              private void fillOutRound(Canvas c, float l, float t_, float r, float b, float rad, int col) {
+                  rf.set(l, t_, r, b);
+                  p.setStyle(Paint.Style.FILL); p.setColor(col); c.drawRoundRect(rf, rad, rad, p);
+                  p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.14f * s); p.setColor(OUT); c.drawRoundRect(rf, rad, rad, p);
+              }
+              private void fillOutCircle(Canvas c, float cx, float cy, float r, int col) {
+                  p.setStyle(Paint.Style.FILL); p.setColor(col); c.drawCircle(cx, cy, r, p);
+                  p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.14f * s); p.setColor(OUT); c.drawCircle(cx, cy, r, p);
+              }
+              private void line(Canvas c, float x0, float y0, float x1, float y1, float w, int col) {
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(w + 0.24f * s); p.setColor(OUT); c.drawLine(x0, y0, x1, y1, p);
+                  p.setStrokeWidth(w); p.setColor(col); c.drawLine(x0, y0, x1, y1, p);
+              }
+              private void strokePathOut(Canvas c, float w, int col) {
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(w + 0.24f * s); p.setColor(OUT); c.drawPath(path, p);
+                  p.setStrokeWidth(w); p.setColor(col); c.drawPath(path, p);
+              }
+              /** Iki parcali uzuv (kalca/omuz -> dirsek/diz -> el/ayak). Aci: asagidan, ileri pozitif. */
+              private void limb(Canvas c, float x0, float y0, float a1, float l1, float a2, float l2, float w, int col) {
+                  float kx = x0 + sin(a1) * l1, ky = y0 + cos(a1) * l1;
+                  ex = kx + sin(a2) * l2;
+                  ey = ky + cos(a2) * l2;
+                  path.reset();
+                  path.moveTo(x0, y0); path.lineTo(kx, ky); path.lineTo(ex, ey);
+                  strokePathOut(c, w, col);
+              }
+              private void leg(Canvas c, float hipY, float a1, float a2, int col) {
+                  limb(c, 0, hipY, a1, 1.55f * s, a2, 1.5f * s, 0.62f * s, col);
+                  fillOutOval(c, ex - 0.25f * s, ey - 0.38f * s, ex + 0.95f * s, ey + 0.22f * s, shade(col, 0.55f));
+              }
+              private void arm(Canvas c, float shX, float shY, float a1, float a2, int col) {
+                  limb(c, shX, shY + 0.25f * s, a1, 1.2f * s, a2, 1.15f * s, 0.5f * s, col);
+                  fillOutCircle(c, ex, ey, 0.4f * s, hero.trim);
+              }
+              private void star(Canvas c, float cx, float cy, float r, int col) {
+                  path.reset();
+                  for (int i = 0; i < 10; i++) {
+                      float ang = -PI / 2 + i * PI / 5;
+                      float rr = (i % 2 == 0) ? r : r * 0.45f;
+                      float px = cx + cos(ang) * rr, py = cy + sin(ang) * rr;
+                      if (i == 0) path.moveTo(px, py); else path.lineTo(px, py);
+                  }
+                  path.close();
+                  p.setStyle(Paint.Style.FILL); p.setColor(col); c.drawPath(path, p);
+              }
+              // ------------------------------------------------------------------ cizim
+              @Override protected void onDraw(Canvas c) {
+                  s = H / 12f;
+                  float G = H - 0.6f * s;
+                  boolean grounded = state == IDLE || state == WALK || state == RUN;
+                  if (grounded) {
+                      p.setStyle(Paint.Style.FILL); p.setColor(0x44000000);
+                      rf.set(W / 2f - 1.9f * s, G - 0.25f * s, W / 2f + 1.9f * s, G + 0.35f * s);
+                      c.drawOval(rf, p);
+                  }
+                  c.save();
+                  c.translate(W / 2f, 0);
+                  c.scale(dir, 1f);
+                  pose(c, G);
+                  c.restore();
+              }
+              private void pose(Canvas c, float G) {
+                  float[] th = new float[2], sn = new float[2], ua = new float[2], fa = new float[2];
+                  float lean;
+                  for (int i = 0; i < 2; i++) {
+                      switch (state) {
+                          case WALK:
+                          case RUN: {
+                              boolean run = state == RUN;
+                              float swing = run ? 0.95f : 0.55f, bm = run ? 1.3f : 0.75f;
+                              float ph = faz + i * PI;
+                              th[i] = swing * sin(ph);
+                              sn[i] = th[i] - bm * Math.max(0f, cos(ph));
+                              if (run) {
+                                  ua[i] = 2.5f + 0.5f * sin(t * 20 + i * 2.2f);
+                                  fa[i] = ua[i] + 0.35f * sin(t * 23 + i);
+                              } else {
+                                  float pa = faz + (i + 1) * PI;
+                                  ua[i] = 0.55f * sin(pa);
+                                  fa[i] = ua[i] + 0.35f + 0.45f * Math.max(0f, sin(pa));
+                              }
+                              break;
+                          }
+                          case AIR:
+                              th[i] = i == 0 ? 0.55f : -0.35f;
+                              sn[i] = i == 0 ? -0.15f : -0.95f;
+                              ua[i] = 2.3f + 0.35f * i + 0.1f * sin(t * 14 + i * 2);
+                              fa[i] = ua[i] + 0.3f;
+                              break;
+                          case DRAG:
+                              th[i] = 0.12f * sin(t * 7 + i * 1.7f);
+                              sn[i] = th[i] * 1.6f;
+                              ua[i] = 2.85f + 0.12f * sin(t * 9 + i);
+                              fa[i] = ua[i] + 0.1f;
+                              break;
+                          default:
+                              th[i] = i == 0 ? 0.07f : -0.07f;
+                              sn[i] = th[i];
+                              ua[i] = (i == 0 ? 0.12f : -0.1f) + 0.03f * sin(t * 2.2f);
+                              fa[i] = ua[i] + 0.25f;
+                              if (i == 0 && (t % 8f) < 2.4f) {      // arada el salla
+                                  ua[0] = 2.55f + 0.12f * sin(t * 8);
+                                  fa[0] = ua[0] + 0.7f * sin(t * 11);
+                              }
+                      }
+                  }
+                  switch (state) {
+                      case WALK: lean = 0.1f; break;
+                      case RUN: lean = 0.4f; break;
+                      default: lean = 0f;
+                  }
+                  float hipY;
+                  if (state == AIR) hipY = G - 3.0f * s;
+                  else if (state == DRAG) hipY = G - 3.2f * s;
+                  else {
+                      float d0 = 1.55f * cos(th[0]) + 1.5f * cos(sn[0]);
+                      float d1 = 1.55f * cos(th[1]) + 1.5f * cos(sn[1]);
+                      hipY = G - Math.max(d0, d1) * s;
+                  }
+                  float shX = lean * s;
+                  float shY = hipY - 2.3f * s + (state == IDLE ? sin(t * 2.2f) * 0.04f * s : 0f) + crouch * 0.5f * s;
+                  float hx = shX * 1.3f;
+                  float hy = shY - 1.15f * s + (state == WALK ? 0.08f * s * sin(2 * faz) : 0f);
+                  int limbC = hero.limb, farC = shade(hero.limb, 0.75f);
+                  drawBack(c, hipY, shX, shY);
+                  leg(c, hipY, th[1], sn[1], farC);
+                  arm(c, shX, shY, ua[1], fa[1], farC);
+                  // govde
+                  path.reset();
+                  path.moveTo(0, hipY); path.lineTo(shX, shY + 0.1f * s);
+                  strokePathOut(c, 1.5f * s, hero.torso);
+                  drawChest(c, hipY, shX, shY);
+                  leg(c, hipY, th[0], sn[0], limbC);
+                  if (hero.hold == Heroes.O_SWORD_SHIELD) {          // kalkan: uzak el
+                      float fx = shX + sin(ua[1]) * 1.2f * s + sin(fa[1]) * 1.15f * s;
+                      float fy = shY + 0.25f * s + cos(ua[1]) * 1.2f * s + cos(fa[1]) * 1.15f * s;
+                      fillOutCircle(c, fx + 0.35f * s, fy, 1.0f * s, hero.trim);
+                      fillOutCircle(c, fx + 0.35f * s, fy, 0.35f * s, 0xFFF8F9FA);
+                  }
+                  drawHead(c, hx, hy);
+                  arm(c, shX, shY, ua[0], fa[0], limbC);
+                  drawHold(c, ex, ey);
+                  if (state == RUN) {                                // panik unlemi
+                      c.save();
+                      c.translate(hx + 1.3f * s, hy - 1.9f * s);
+                      c.scale(dir, 1f);
+                      tp.setTextSize(2.2f * s);
+                      tp.setFakeBoldText(true);
+                      tp.setColor(0xFFE63946);
+                      c.drawText("!", 0, 0, tp);
+                      tp.setFakeBoldText(false);
+                      c.restore();
+                  }
+              }
+              // ------------------------------------------------------------------ sirt aksesuarlari
+              private void drawBack(Canvas c, float hipY, float shX, float shY) {
+                  int b = hero.back;
+                  float sway = sin(t * 5) * 0.4f * s;
+                  boolean fast = state == RUN || state == AIR;
+                  if ((b & Heroes.B_CAPE) != 0) {
+                      float xb = -(1.5f + (fast ? 1.3f : state == WALK ? 0.5f : 0f)) * s + sin(t * 10) * 0.2f * s;
+                      path.reset();
+                      path.moveTo(-0.2f * s, shY + 0.1f * s);
+                      path.quadTo(xb * 0.6f, shY + 0.1f * s + sin(t * 9) * 0.25f * s, xb, hipY + 1.6f * s);
+                      path.lineTo(xb * 0.45f, hipY + 1.2f * s + sin(t * 10) * 0.2f * s);
+                      path.lineTo(-0.2f * s, hipY + 0.2f * s);
+                      path.close();
+                      fillOutPath(c, hero.trim);
+                  }
+                  if ((b & Heroes.B_WINGS) != 0) {
+                      float flap = sin(t * (state == AIR ? 16 : fast ? 12 : 4)) * (state == AIR ? 0.9f : 0.35f);
+                      path.reset();
+                      path.moveTo(-0.3f * s, shY + 0.4f * s);
+                      path.quadTo(-1.8f * s, shY - 1.8f * s - flap * s, -2.9f * s, shY - 1.1f * s - flap * 1.6f * s);
+                      path.quadTo(-2.2f * s, shY + 0.1f * s, -2.7f * s, shY + 1.2f * s);
+                      path.quadTo(-1.3f * s, shY + 1.4f * s, -0.3f * s, shY + 1.2f * s);
+                      path.close();
+                      fillOutPath(c, mix(hero.limb, 0xFFFFFF, 0.25f));
+                  }
+                  if ((b & Heroes.B_TAIL) != 0) {
+                      path.reset();
+                      path.moveTo(-0.3f * s, hipY);
+                      path.quadTo(-2.0f * s, hipY + 0.8f * s, -2.6f * s, hipY - 0.9f * s + sway);
+                      strokePathOut(c, 0.55f * s, hero.limb);
+                  }
+                  if ((b & Heroes.B_BIGTAIL) != 0) {
+                      path.reset();
+                      path.moveTo(-0.3f * s, hipY + 0.1f * s);
+                      path.quadTo(-2.2f * s, hipY + 0.9f * s + sway * 0.5f, -3.0f * s, hipY + 0.2f * s + sway);
+                      strokePathOut(c, 0.85f * s, hero.limb);
+                  }
+                  if ((b & Heroes.B_TAILUP) != 0) {
+                      path.reset();
+                      path.moveTo(-0.3f * s, hipY);
+                      path.cubicTo(-2.2f * s, hipY + 0.6f * s, -3.0f * s, shY - 0.2f * s, -1.4f * s, shY - 2.0f * s + sway * 0.3f);
+                      strokePathOut(c, 0.5f * s, hero.limb);
+                      fillOutCircle(c, -1.3f * s, shY - 2.0f * s + sway * 0.3f, 0.3f * s, hero.trim);
+                  }
+                  if ((b & Heroes.B_PUFF) != 0) {
+                      fillOutCircle(c, -0.95f * s, hipY - 0.1f * s, 0.5f * s, hero.trim);
+                  }
+                  if ((b & Heroes.B_FLUFF) != 0) {
+                      c.save();
+                      c.translate(-1.0f * s, hipY - 0.3f * s);
+                      c.rotate(-35f + sway / s * 10f);
+                      fillOutOval(c, -2.2f * s, -0.6f * s, 0.3f * s, 0.6f * s, hero.torso);
+                      fillOutOval(c, -2.2f * s, -0.5f * s, -1.1f * s, 0.5f * s, hero.trim);
+                      c.restore();
+                  }
+                  if ((b & Heroes.B_SHELL) != 0) {
+                      float my = (hipY + shY) / 2f;
+                      fillOutOval(c, -1.6f * s, my - 1.55f * s, 0.5f * s, my + 1.55f * s, hero.limb);
+                      p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.12f * s); p.setColor(shade(hero.limb, 0.6f));
+                      c.drawLine(-1.5f * s, my, 0.4f * s, my, p);
+                      c.drawLine(-0.55f * s, my - 1.4f * s, -0.55f * s, my + 1.4f * s, p);
+                  }
+                  if ((b & Heroes.B_SPIKES) != 0) {
+                      for (int i = 0; i < 5; i++) {
+                          float yy = hipY + 0.2f * s + (shY - hipY - 0.2f * s) * (i / 4f);
+                          path.reset();
+                          path.moveTo(-0.45f * s, yy - 0.3f * s);
+                          path.lineTo(-1.5f * s, yy - 0.15f * s - (i == 2 ? 0.5f * s : 0f));
+                          path.lineTo(-0.45f * s, yy + 0.3f * s);
+                          path.close();
+                          fillOutPath(c, hero.trim);
+                      }
+                  }
+                  if ((b & Heroes.B_PACK) != 0) {
+                      fillOutRound(c, -1.5f * s, shY + 0.0f * s, -0.45f * s, shY + 1.9f * s, 0.25f * s, hero.trim);
+                      if (hero.hat == Heroes.H_ASTRO && (state == AIR || state == RUN)) {
+                          float yb = shY + 1.9f * s;
+                          float fl = 1.0f + 0.4f * sin(t * 40);
+                          path.reset();
+                          path.moveTo(-1.4f * s, yb); path.lineTo(-0.55f * s, yb); path.lineTo(-0.97f * s, yb + fl * s);
+                          path.close();
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFFFF9F1C); c.drawPath(path, p);
+                          path.reset();
+                          path.moveTo(-1.2f * s, yb); path.lineTo(-0.75f * s, yb); path.lineTo(-0.97f * s, yb + fl * 0.55f * s);
+                          path.close();
+                          p.setColor(0xFFFFE066); c.drawPath(path, p);
+                      }
+                  }
+                  if ((b & Heroes.B_SPIDER) != 0) {
+                      float w = sin(t * 6) * 0.25f * s;
+                      for (int i = 0; i < 4; i++) {
+                          float dy = (i < 2 ? -1f : 1f) * (0.6f + (i % 2) * 0.5f) * s;
+                          path.reset();
+                          path.moveTo(-0.3f * s, shY + 0.6f * s);
+                          path.lineTo(-1.5f * s, shY + 0.6f * s + dy * 1.5f);
+                          path.lineTo(-2.4f * s, shY + 0.6f * s + dy * 0.5f + 0.9f * s + (i % 2 == 0 ? w : -w));
+                          strokePathOut(c, 0.2f * s, hero.limb);
+                      }
+                  }
+              }
+              // ------------------------------------------------------------------ gogus
+              private void drawChest(Canvas c, float hipY, float shX, float shY) {
+                  float mx = shX * 0.55f, my = hipY + (shY - hipY) * 0.55f;
+                  p.setStyle(Paint.Style.FILL);
+                  switch (hero.chest) {
+                      case Heroes.C_BELLY:
+                          p.setColor(hero.trim);
+                          rf.set(mx - 0.5f * s, my - 0.85f * s, mx + 0.55f * s, my + 0.85f * s);
+                          c.drawOval(rf, p);
+                          break;
+                      case Heroes.C_STRIPES:
+                          p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.2f * s); p.setColor(hero.trim);
+                          p.setStrokeCap(Paint.Cap.BUTT);
+                          for (int i = -1; i <= 1; i++) c.drawLine(mx - 0.55f * s, my + i * 0.5f * s, mx + 0.55f * s, my + i * 0.5f * s, p);
+                          p.setStrokeCap(Paint.Cap.ROUND);
+                          break;
+                      case Heroes.C_STAR:
+                          star(c, mx, my, 0.55f * s, hero.trim == 0xFFFFD166 ? 0xFFFFD166 : 0xFFFFD60A);
+                          break;
+                      case Heroes.C_BOLT:
+                          path.reset();
+                          path.moveTo(mx + 0.15f * s, my - 0.75f * s); path.lineTo(mx - 0.35f * s, my + 0.1f * s);
+                          path.lineTo(mx, my + 0.1f * s); path.lineTo(mx - 0.15f * s, my + 0.75f * s);
+                          path.lineTo(mx + 0.35f * s, my - 0.1f * s); path.lineTo(mx, my - 0.1f * s);
+                          path.close();
+                          p.setColor(0xFFFFD60A); c.drawPath(path, p);
+                          break;
+                      case Heroes.C_CROSS:
+                          p.setColor(hero.trim);
+                          c.drawRect(mx - 0.13f * s, my - 0.6f * s, mx + 0.13f * s, my + 0.6f * s, p);
+                          c.drawRect(mx - 0.5f * s, my - 0.25f * s, mx + 0.5f * s, my + 0.0f * s, p);
+                          break;
+                      case Heroes.C_PANEL: {
+                          rf.set(mx - 0.5f * s, my - 0.45f * s, mx + 0.5f * s, my + 0.5f * s);
+                          p.setColor(0xFF1B1B2F); c.drawRoundRect(rf, 0.15f * s, 0.15f * s, p);
+                          int[] cols = {0xFF4CC9F0, 0xFFE63946, 0xFFFFD60A};
+                          for (int i = 0; i < 3; i++) {
+                              p.setColor(cols[i]);
+                              p.setAlpha((int) (140 + 115 * sin(t * 4 + i * 2f)));
+                              c.drawCircle(mx - 0.25f * s + i * 0.25f * s, my + 0.02f * s, 0.1f * s, p);
+                          }
+                          p.setAlpha(255);
+                          break;
+                      }
+                      default:
+                  }
+              }
+              // ------------------------------------------------------------------ kafa + sapka
+              private void drawHead(Canvas c, float hx, float hy) {
+                  float r = 1.55f * s;
+                  fillOutCircle(c, hx, hy, r, mix(hero.torso, 0xFFFFFF, 0.8f));
+                  c.save();
+                  c.translate(hx, hy);
+                  c.scale(dir, 1f);                       // aynalamayi geri al
+                  tp.setTextSize(2.5f * s);
+                  tp.setColor(0xFF000000);
+                  float off = -(tp.getFontMetrics().ascent + tp.getFontMetrics().descent) / 2f;
+                  c.drawText(hero.emoji, 0, off, tp);
+                  c.restore();
+                  c.save();
+                  c.translate(hx, hy);                    // hy'ye gore goreli cizim
+                  float R = r;
+                  switch (hero.hat) {
+                      case Heroes.H_PIRATE:
+                          path.reset();
+                          path.moveTo(-1.25f * R, -0.6f * R); path.lineTo(-0.65f * R, -1.4f * R);
+                          path.lineTo(0.65f * R, -1.4f * R); path.lineTo(1.25f * R, -0.6f * R);
+                          path.lineTo(0, -0.4f * R); path.close();
+                          fillOutPath(c, 0xFF22223B);
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFFF8F9FA); c.drawCircle(0, -0.95f * R, 0.2f * R, p);
+                          break;
+                      case Heroes.H_COWBOY:
+                          fillOutOval(c, -1.75f * R, -0.95f * R, 1.75f * R, -0.45f * R, 0xFF8D5524);
+                          fillOutRound(c, -0.85f * R, -1.6f * R, 0.85f * R, -0.7f * R, 0.3f * R, 0xFF9C6644);
+                          p.setStyle(Paint.Style.FILL); p.setColor(hero.trim); c.drawRect(-0.85f * R, -0.95f * R, 0.85f * R, -0.78f * R, p);
+                          break;
+                      case Heroes.H_WIZARD:
+                          fillOutOval(c, -1.5f * R, -0.95f * R, 1.5f * R, -0.5f * R, 0xFF3A0CA3);
+                          path.reset();
+                          path.moveTo(-1.0f * R, -0.75f * R);
+                          path.quadTo(-0.2f * R, -2.0f * R, 0.7f * R + sin(t * 3) * 0.1f * R, -2.9f * R);
+                          path.quadTo(0.9f * R, -1.8f * R, 1.0f * R, -0.75f * R);
+                          path.close();
+                          fillOutPath(c, 0xFF5E60CE);
+                          star(c, 0.1f * R, -1.4f * R, 0.25f * R, hero.trim);
+                          break;
+                      case Heroes.H_DETECT:
+                          fillOutOval(c, -1.05f * R, -1.55f * R, 1.05f * R, -0.45f * R, 0xFF8D6E63);
+                          fillOutOval(c, 0.2f * R, -0.8f * R, 1.75f * R, -0.45f * R, 0xFF6D4C41);
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFF4E342E); c.drawCircle(0, -1.5f * R, 0.12f * R, p);
+                          break;
+                      case Heroes.H_KNIGHT:
+                          fillOutOval(c, -0.5f * R - 0.9f * R, -2.05f * R, 0.3f * R, -1.35f * R, hero.trim);   // sorguc
+                          fillOutOval(c, -1.05f * R, -1.5f * R, 1.05f * R, -0.4f * R, 0xFFADB5BD);
+                          p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.12f * R); p.setColor(0xFF495057);
+                          c.drawLine(0.1f * R, -0.95f * R, 1.0f * R, -0.95f * R, p);
+                          break;
+                      case Heroes.H_NINJA: {
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFFE63946);
+                          fillOutRound(c, -1.08f * R, -0.66f * R, 1.08f * R, -0.34f * R, 0.1f * R, 0xFFE63946);
+                          line(c, -1.0f * R, -0.5f * R, -2.0f * R, -0.4f * R + sin(t * 9) * 0.3f * R, 0.2f * R, 0xFFE63946);
+                          line(c, -1.0f * R, -0.45f * R, -1.9f * R, -0.1f * R + cos(t * 8) * 0.3f * R, 0.2f * R, 0xFFE63946);
+                          break;
+                      }
+                      case Heroes.H_CROWN:
+                          path.reset();
+                          path.moveTo(-0.85f * R, -1.05f * R); path.lineTo(-0.85f * R, -1.75f * R);
+                          path.lineTo(-0.4f * R, -1.35f * R); path.lineTo(0, -1.95f * R);
+                          path.lineTo(0.4f * R, -1.35f * R); path.lineTo(0.85f * R, -1.75f * R);
+                          path.lineTo(0.85f * R, -1.05f * R); path.close();
+                          fillOutPath(c, 0xFFFFD166);
+                          p.setStyle(Paint.Style.FILL); p.setColor(0xFFE63946); c.drawCircle(0, -1.2f * R, 0.12f * R, p);
+                          break;
+                      case Heroes.H_ASTRO:
+                          p.setStyle(Paint.Style.FILL); p.setColor(0x33A0E7FF); c.drawCircle(0, 0, 1.12f * R, p);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(0.42f * R); p.setColor(OUT); c.drawCircle(0, 0, 1.12f * R, p);
+                          p.setStrokeWidth(0.28f * R); p.setColor(0xFFF8F9FA); c.drawCircle(0, 0, 1.12f * R, p);
+                          p.setStrokeWidth(0.1f * R); p.setColor(0x99FFFFFF);
+                          rf.set(-0.7f * R, -0.7f * R, 0.7f * R, 0.7f * R);
+                          c.drawArc(rf, 200f, 50f, false, p);
+                          break;
+                      case Heroes.H_EXPLORER:
+                          fillOutOval(c, -1.15f * R, -1.6f * R, 1.15f * R, -0.45f * R, 0xFFE9D8A6);
+                          fillOutOval(c, -1.55f * R, -0.88f * R, 1.55f * R, -0.42f * R, 0xFFD4C28A);
+                          p.setStyle(Paint.Style.FILL); p.setColor(hero.trim); c.drawRect(-0.95f * R, -0.95f * R, 0.95f * R, -0.78f * R, p);
+                          break;
+                      case Heroes.H_ROBOT:
+                          line(c, 0, -1.0f * R, 0.1f * R, -1.65f * R, 0.14f * R, 0xFF6C757D);
+                          fillOutCircle(c, 0.1f * R, -1.75f * R, 0.22f * R, ((int) (t * 3) % 2 == 0) ? 0xFFE63946 : 0xFF4CC9F0);
+                          fillOutCircle(c, -1.0f * R, 0, 0.25f * R, 0xFF6C757D);
+                          fillOutCircle(c, 1.0f * R, 0, 0.25f * R, 0xFF6C757D);
+                          break;
+                      default:
+                  }
+                  c.restore();
+              }
+              // ------------------------------------------------------------------ elde tutulan
+              private void drawHold(Canvas c, float hx, float hy) {
+                  switch (hero.hold) {
+                      case Heroes.O_SWORD:
+                      case Heroes.O_SWORD_SHIELD: {
+                          float ang = -0.2f + 0.15f * sin(t * 6) * (state == RUN ? 3 : 0);
+                          float dx = 0.45f + ang, dy = -0.89f;
+                          float len = 2.5f * s;
+                          line(c, hx, hy, hx + dx * len, hy + dy * len, 0.26f * s, 0xFFE9ECEF);
+                          line(c, hx - dy * 0.55f * s * -1f, hy + dx * 0.55f * s * -1f, hx + dy * 0.55f * s * -1f, hy - dx * 0.55f * s * -1f, 0.2f * s, 0xFFFFD166);
+                          break;
+                      }
+                      case Heroes.O_WAND: {
+                          float len = 1.9f * s, dx = 0.6f, dy = -0.8f;
+                          line(c, hx, hy, hx + dx * len, hy + dy * len, 0.16f * s, 0xFF6F4E37);
+                          star(c, hx + dx * len, hy + dy * len, 0.45f * s * (0.8f + 0.2f * sin(t * 8)), 0xFFFFD60A);
+                          break;
+                      }
+                      case Heroes.O_LENS: {
+                          line(c, hx, hy, hx + 0.7f * s, hy - 0.9f * s, 0.16f * s, 0xFF4E342E);
+                          float cx = hx + 1.05f * s, cy = hy - 1.45f * s;
+                          p.setStyle(Paint.Style.FILL); p.setColor(0x66CDEBFF); c.drawCircle(cx, cy, 0.62f * s, p);
+                          p.setStyle(Paint.Style.STROKE);
+                          p.setStrokeWidth(0.3f * s); p.setColor(OUT); c.drawCircle(cx, cy, 0.62f * s, p);
+                          p.setStrokeWidth(0.16f * s); p.setColor(0xFF8D6E63); c.drawCircle(cx, cy, 0.62f * s, p);
+                          break;
+                      }
+                      default:
+                  }
+              }
+          }
+          HEROEOF
+          cat > src/com/hero/overlay/Heroes.java <<'HEROEOF'
+          package com.hero.overlay;
+          /** Karakter tablosu: her kahramanin rengi, sapkasi, elindeki esyasi, sirt aksesuari ve gogus deseni. */
+          public final class Heroes {
+              private Heroes() {}
+              // Sapka
+              public static final int H_NONE = 0, H_PIRATE = 1, H_COWBOY = 2, H_WIZARD = 3, H_DETECT = 4,
+                      H_KNIGHT = 5, H_NINJA = 6, H_ASTRO = 7, H_EXPLORER = 8, H_CROWN = 9, H_ROBOT = 10;
+              // Elde tutulan
+              public static final int O_NONE = 0, O_SWORD = 1, O_SWORD_SHIELD = 2, O_WAND = 3, O_LENS = 4;
+              // Sirt (bit bayraklari)
+              public static final int B_CAPE = 1, B_WINGS = 2, B_TAIL = 4, B_BIGTAIL = 8, B_SHELL = 16,
+                      B_SPIKES = 32, B_PACK = 64, B_PUFF = 128, B_FLUFF = 256, B_SPIDER = 512, B_TAILUP = 1024;
+              // Gogus
+              public static final int C_NONE = 0, C_BELLY = 1, C_STRIPES = 2, C_STAR = 3, C_BOLT = 4,
+                      C_CROSS = 5, C_PANEL = 6;
+              public static final class Hero {
+                  public final String name, emoji;
+                  public final int torso, limb, trim, hat, hold, back, chest;
+                  Hero(String name, String emoji, int torso, int limb, int trim, int hat, int hold, int back, int chest) {
+                      this.name = name; this.emoji = emoji;
+                      this.torso = 0xFF000000 | torso; this.limb = 0xFF000000 | limb; this.trim = 0xFF000000 | trim;
+                      this.hat = hat; this.hold = hold; this.back = back; this.chest = chest;
+                  }
+              }
+              public static final Hero[] ALL = {
+                  new Hero("Korsan",   "🏴‍☠️", 0xE63946, 0x2B2D42, 0xFFD166, H_PIRATE, O_SWORD, 0, C_STRIPES),
+                  new Hero("Tavşan",   "🐰", 0xFFAFCC, 0xFFC8DD, 0xFFFFFF, H_NONE, O_NONE, B_PUFF, C_BELLY),
+                  new Hero("Kedi",     "🐱", 0xF4A261, 0xE76F51, 0x264653, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Ejderha",  "🐉", 0x2A9D8F, 0x1F7A6F, 0xE9C46A, H_NONE, O_NONE, B_WINGS | B_BIGTAIL, C_BELLY),
+                  new Hero("Timsah",   "🐊", 0x588157, 0x3A5A40, 0xDAD7CD, H_NONE, O_NONE, B_BIGTAIL, C_BELLY),
+                  new Hero("Yılan",    "🐍", 0x6A994E, 0x386641, 0xF2E8CF, H_NONE, O_NONE, B_TAIL, C_STRIPES),
+                  new Hero("Köpek",    "🐶", 0xC9A66B, 0x9C6644, 0xFFFFFF, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Ahtapot",  "🐙", 0x9D4EDD, 0x7B2CBF, 0xE0AAFF, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Kaplumbağa","🐢", 0x52B788, 0x2D6A4F, 0xD8F3DC, H_NONE, O_NONE, B_SHELL, C_BELLY),
+                  new Hero("Penguen",  "🐧", 0x22223B, 0x22223B, 0xF8F9FA, H_NONE, O_NONE, 0, C_BELLY),
+                  new Hero("Yunus",    "🐬", 0x4CC9F0, 0x4895EF, 0xCAF0F8, H_NONE, O_NONE, B_TAIL, C_BELLY),
+                  new Hero("Fare",     "🐭", 0xADB5BD, 0x868E96, 0xFFC2D1, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Kaplan",   "🐯", 0xF77F00, 0xD62828, 0x1B1B1E, H_NONE, O_NONE, B_TAIL, C_STRIPES),
+                  new Hero("Kurbağa",  "🐸", 0x70E000, 0x38B000, 0xCCFF33, H_NONE, O_NONE, 0, C_BELLY),
+                  new Hero("Kurt",     "🐺", 0x6C757D, 0x495057, 0xDEE2E6, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Ayı",      "🐻", 0x8B5E34, 0x6F4518, 0xDDB892, H_NONE, O_NONE, B_PUFF, C_BELLY),
+                  new Hero("Panda",    "🐼", 0xF8F9FA, 0x212529, 0x212529, H_NONE, O_NONE, B_PUFF, C_NONE),
+                  new Hero("Sincap",   "🐿️", 0xBC6C25, 0x9C5518, 0xFEFAE0, H_NONE, O_NONE, B_FLUFF, C_BELLY),
+                  new Hero("Güvercin", "🕊️", 0xADB5BD, 0x8D99AE, 0xFFFFFF, H_NONE, O_NONE, B_WINGS, C_NONE),
+                  new Hero("Dedektif", "🕵️", 0x6D597A, 0x355070, 0xE56B6F, H_DETECT, O_LENS, 0, C_NONE),
+                  new Hero("Örümcek",  "🕷️", 0x2B2D42, 0x14213D, 0xE63946, H_NONE, O_NONE, B_SPIDER, C_STAR),
+                  new Hero("Robot",    "🤖", 0x8D99AE, 0x6C757D, 0x4CC9F0, H_ROBOT, O_NONE, 0, C_PANEL),
+                  new Hero("Kovboy",   "🤠", 0xD62828, 0x3A5A98, 0xFFD166, H_COWBOY, O_NONE, 0, C_STAR),
+                  new Hero("Şövalye",  "⚔️", 0x8D99AE, 0x6C757D, 0xE63946, H_KNIGHT, O_SWORD_SHIELD, 0, C_CROSS),
+                  new Hero("Ninja",    "🥷", 0x212529, 0x343A40, 0xE63946, H_NINJA, O_SWORD, 0, C_NONE),
+                  new Hero("Aslan",    "🦁", 0xE9A23B, 0xC77D1A, 0xFFD166, H_CROWN, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Akrep",    "🦂", 0xBC4749, 0x6A040F, 0xF2E8CF, H_NONE, O_NONE, B_TAILUP, C_STRIPES),
+                  new Hero("Kartal",   "🦅", 0x6F4E37, 0x4A3728, 0xFFFFFF, H_NONE, O_NONE, B_WINGS, C_NONE),
+                  new Hero("Köpekbalığı","🦈", 0x6C8EAD, 0x4A6FA5, 0xF1FAEE, H_NONE, O_NONE, B_SPIKES, C_BELLY),
+                  new Hero("Baykuş",   "🦉", 0x8D6E63, 0x5D4037, 0xFFE0B2, H_NONE, O_NONE, B_WINGS, C_BELLY),
+                  new Hero("Tilki",    "🦊", 0xF77F00, 0x3D2B1F, 0xFFFFFF, H_NONE, O_NONE, B_FLUFF, C_BELLY),
+                  new Hero("Kertenkele","🦎", 0x84A98C, 0x52796F, 0xCAD2C5, H_NONE, O_NONE, B_TAIL, C_NONE),
+                  new Hero("Kirpi",    "🦔", 0x9C6644, 0x7F5539, 0xE6CCB2, H_NONE, O_NONE, B_SPIKES, C_BELLY),
+                  new Hero("T-Rex",    "🦖", 0x2D6A4F, 0x1B4332, 0x95D5B2, H_NONE, O_NONE, B_BIGTAIL, C_BELLY),
+                  new Hero("Papağan",  "🦜", 0xE63946, 0x1D3557, 0xFFD166, H_NONE, O_NONE, B_WINGS | B_TAIL, C_NONE),
+                  new Hero("Rakun",    "🦝", 0x6C757D, 0x343A40, 0xDEE2E6, H_NONE, O_NONE, B_FLUFF, C_STRIPES),
+                  new Hero("Süper Kahraman","🦸", 0x1D4ED8, 0x1D4ED8, 0xE63946, H_NONE, O_NONE, B_CAPE, C_BOLT),
+                  new Hero("Astronot", "👨‍🚀", 0xF8F9FA, 0xDEE2E6, 0xFF6B35, H_ASTRO, O_NONE, B_PACK, C_PANEL),
+                  new Hero("Sihirbaz", "🧙", 0x5E60CE, 0x3A0CA3, 0xFFD60A, H_WIZARD, O_WAND, B_CAPE, C_STAR),
+                  new Hero("Kaşif",    "🧭", 0xC2A878, 0x6B705C, 0x7F5539, H_EXPLORER, O_NONE, B_PACK, C_NONE),
+              };
+          }
+          HEROEOF
+          cat > src/com/hero/overlay/MainActivity.java <<'HEROEOF'
+          package com.hero.overlay;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          public class MainActivity extends Activity {
+              private static final int BG = Color.parseColor("#181825");
+              private static final int CARD = Color.parseColor("#262640");
+              private static final int ACCENT = Color.parseColor("#e63946");
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+              private Button button(String text, int fill, int textColor, int sp) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setAllCaps(false);
+                  b.setTextColor(textColor);
+                  b.setTextSize(sp);
+                  b.setPadding(dp(8), dp(12), dp(8), dp(12));
+                  GradientDrawable g = new GradientDrawable();
+                  g.setColor(fill);
+                  g.setCornerRadius(dp(14));
+                  b.setBackground(g);
+                  return b;
+              }
+              private LinearLayout.LayoutParams lp(float weight, int top) {
+                  LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(
+                          weight > 0 ? 0 : ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
+                  l.setMargins(dp(4), dp(top), dp(4), 0);
+                  return l;
+              }
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(BG);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(14), dp(28), dp(14), dp(24));
+                  sv.addView(root);
+                  TextView title = new TextView(this);
+                  title.setText("KAHRAMAN SEÇ");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(24);
+                  title.setGravity(Gravity.CENTER);
+                  root.addView(title, lp(0, 0));
+                  TextView hint = new TextView(this);
+                  hint.setText("Dokun: zıplar  •  Sürükle: taşı  •  PANİK: hepsi koşar");
+                  hint.setTextColor(Color.parseColor("#9a9ab5"));
+                  hint.setTextSize(13);
+                  hint.setGravity(Gravity.CENTER);
+                  root.addView(hint, lp(0, 4));
+                  Button panik = button("PANİK!", ACCENT, Color.WHITE, 16);
+                  panik.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          startService(new Intent(MainActivity.this, OverlayService.class).setAction(OverlayService.ACTION_PANIK));
+                      }
+                  });
+                  root.addView(panik, lp(0, 14));
+                  Button kapat = button("KARAKTERİ KAPAT", CARD, ACCENT, 15);
+                  kapat.setOnClickListener(new View.OnClickListener() {
+                      @Override public void onClick(View v) {
+                          stopService(new Intent(MainActivity.this, OverlayService.class));
+                      }
+                  });
+                  root.addView(kapat, lp(0, 8));
+                  LinearLayout row = null;
+                  for (int i = 0; i < Heroes.ALL.length; i++) {
+                      if (i % 2 == 0) {
+                          row = new LinearLayout(this);
+                          row.setOrientation(LinearLayout.HORIZONTAL);
+                          root.addView(row, lp(0, i == 0 ? 14 : 0));
+                      }
+                      final int idx = i;
+                      Heroes.Hero h = Heroes.ALL[i];
+                      Button hb = button(h.emoji + "  " + h.name, CARD, Color.WHITE, 15);
+                      hb.setOnClickListener(new View.OnClickListener() {
+                          @Override public void onClick(View v) { baslat(idx); }
+                      });
+                      row.addView(hb, lp(1f, 8));
+                  }
+                  if (Heroes.ALL.length % 2 == 1) {
+                      View pad = new View(this);
+                      row.addView(pad, lp(1f, 8));
+                  }
+                  setContentView(sv);
+              }
+              private void baslat(int idx) {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Önce 'diğer uygulamaların üzerinde göster' iznini ver", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                      return;
+                  }
+                  startService(new Intent(this, OverlayService.class).putExtra(OverlayService.EXTRA_HERO, idx));
+              }
+          }
+          HEROEOF
+          cat > src/com/hero/overlay/OverlayService.java <<'HEROEOF'
+          package com.hero.overlay;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.os.IBinder;
+          import android.provider.Settings;
+          import android.view.WindowManager;
+          import java.util.ArrayList;
+          import java.util.List;
+          public class OverlayService extends Service {
+              public static final String ACTION_PANIK = "panik";
+              public static final String EXTRA_HERO = "hero";
+              private WindowManager wm;
+              private final List<HeroView> herolar = new ArrayList<>();
+              @Override public IBinder onBind(Intent intent) { return null; }
+              @Override public void onCreate() {
+                  super.onCreate();
+                  wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+              }
+              @Override public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent == null) return START_NOT_STICKY;
+                  if (ACTION_PANIK.equals(intent.getAction())) {
+                      for (HeroView h : herolar) h.panik();
+                  } else if (intent.hasExtra(EXTRA_HERO)) {
+                      baslat(intent.getIntExtra(EXTRA_HERO, 0));
+                  }
+                  return START_NOT_STICKY;
+              }
+              private void baslat(int idx) {
+                  if (!Settings.canDrawOverlays(this)) return;
+                  if (idx < 0 || idx >= Heroes.ALL.length) return;
+                  if (herolar.size() >= 8) {                       // ekran dolmasin
+                      herolar.remove(0).detach();
+                  }
+                  HeroView v = new HeroView(this, Heroes.ALL[idx], wm);
+                  v.attach();
+                  herolar.add(v);
+              }
+              @Override public void onDestroy() {
+                  for (HeroView h : herolar) h.detach();
+                  herolar.clear();
+                  super.onDestroy();
+              }
+          }
+          HEROEOF
           $BT/aapt package -f -m -J src -M AndroidManifest.xml -S res -I "$PL"
           javac -encoding UTF-8 -source 1.8 -target 1.8 -bootclasspath "$PL" -d obj $(find src -name "*.java")
           $BT/d8 --lib "$PL" --output bin $(find obj -name "*.class")
