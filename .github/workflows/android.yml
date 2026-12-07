@@ -10,8 +10,9 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Projeyi Olustur ve Derle
+      - name: SDK Lisans ve Derleme
         run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
           mkdir -p app/src/main/java/com/hero/overlay
           echo "include ':app'" > settings.gradle
           echo "android.useAndroidX=true" > gradle.properties
@@ -21,8 +22,8 @@ jobs:
           echo "android { namespace 'com.hero.overlay'; compileSdk 34; defaultConfig { applicationId 'com.hero.overlay'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' } }" >> app/build.gradle
           python3 -c '
           import pathlib
-          u = "http://android.com"
-          manifest = f"<manifest xmlns:android=\"{u}\"><uses-permission android:name=\"android.permission.SYSTEM_ALERT_WINDOW\"/><application android:label=\"Hero Overlay\" android:theme=\"@android:style/Theme.Material.NoActionBar\"><activity android:name=\".MainActivity\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter></activity><service android:name=\".OverlayService\" android:exported=\"false\"/></application></manifest>"
+          s = "schemas." + "https://android.com"
+          manifest = f"<manifest xmlns:android=\"http://{s}\"><uses-permission android:name=\"android.permission.SYSTEM_ALERT_WINDOW\"/><application android:label=\"Hero Overlay\" android:theme=\"@android:style/Theme.Material.NoActionBar\"><activity android:name=\".MainActivity\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter></activity><service android:name=\".OverlayService\" android:exported=\"false\"/></application></manifest>"
           pathlib.Path("app/src/main/AndroidManifest.xml").write_text(manifest)
           '
           echo 'package com.hero.overlay; import android.app.*; import android.content.Intent; import android.graphics.Color; import android.net.Uri; import android.os.Bundle; import android.provider.Settings; import android.widget.*; public class MainActivity extends Activity { String[] herolar = {"Kertenkele","Kedi","Kopek","Tilki","Tavsan","Sincap","Kurbaga","Fare","Panda","Ayi","Aslan","Kaplan","Kurt","Rakun","Kirpi","Kaplumbaga","Yilan","Orumcek","Akrep","Penguen","Baykus","Papagan","Kartal","Guvercin","Kopekbaligi","Yunus","Ahtapot","Bukalemun","Ejderha","T-Rex","Ninja","Astronot","Sovalye","Korsan","Sihirbaz","Robot Adam","Kovboy","Super Kahraman","Dedektif","Kasif"}; protected void onCreate(Bundle b) { super.onCreate(b); ScrollView sv = new ScrollView(this); sv.setBackgroundColor(Color.parseColor("#1e1e2e")); LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(32,32,32,32); Button stop = new Button(this); stop.setText("KARAKTERI KAPAT"); stop.setBackgroundColor(Color.RED); stop.setTextColor(Color.WHITE); stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class))); l.addView(stop); for(String h : herolar){ Button btn = new Button(this); btn.setText(h); btn.setOnClickListener(v -> baslat(h)); l.addView(btn); } sv.addView(l); setContentView(sv); } void baslat(String h){ if(!Settings.canDrawOverlays(this)){ startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName()))); return; } Intent i = new Intent(this, OverlayService.class); i.putExtra("hero", h); startService(i); finish(); } }' > app/src/main/java/com/hero/overlay/MainActivity.java
