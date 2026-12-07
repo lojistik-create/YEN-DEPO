@@ -1,84 +1,28 @@
-package com.hero.overlay;
+name: Build Android APK
 
-import android.content.Context;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RectF;
-import android.os.Handler;
-import android.os.Looper;
-import android.view.View;
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.Comparator;
-import java.util.Random;
-
-/**
- * Tam ekran saydam oyun katmani: renkli yaratiklar ekranda gezinir, tunellerden gecer.
- * Iclerinden biri "hain"dir; yakinindan gecen birini etkisiz hale getirir, tunele kacar.
- * Hainin yaptigini goren biri bildirirse hain atilir. Tur bitince yeni tur baslar.
- */
-public class GameView extends View {
-    static final int WALK = 0, IDLE = 1, VENT_IN = 2, IN_VENT = 3, VENT_OUT = 4, DEAD = 5, EJECT = 6, GONE = 7;
-    static final int OUT = 0xFF1B1B2F;
-    static final float PI = (float) Math.PI;
-    static final int[] COL = {0xFF52B788, 0xFFF4A261, 0xFF4CC9F0, 0xFF9D4EDD, 0xFFC08552,
-            0xFFFF70A6, 0xFFFFD166, 0xFFE63946, 0xFF2EC4B6, 0xFFADB5BD};
-
-    static class Vent { float x, y, glow; }
-
-    static class Cr {
-        float x, y, tx, ty, speed = 70, face = 1, anim, scale = 1, rot, timer, flash, cool, bubble, blink = 2, retarget, vx;
-        int color, feature, st;
-        boolean hain, fleeing, hunting, goVent, revealed;
-        Vent vent, dest;
-    }
-
-    private final float dp, u;
-    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path path = new Path();
-    private final RectF rf = new RectF();
-    private final Random rnd = new Random();
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ArrayList<Cr> cr = new ArrayList<>();
-    private final ArrayList<Cr> order = new ArrayList<>();
-    private final ArrayList<Vent> vents = new ArrayList<>();
-    private final Comparator<Cr> byY = new Comparator<Cr>() {
-        @Override public int compare(Cr a, Cr b) { return Float.compare(a.y, b.y); }
-    };
-
-    private int w, h, count;
-    private float t, endT, reportT = -1f, panicT;
-    private int winner;                // 0 oyun suruyor, 1 hain kazandi, 2 ekip kazandi
-    private Cr hainCr;
-    private boolean running;
-    private long last;
-
-    // test/istatistik
-    public int kills, ejects, rounds;
-
-    private final Runnable tick = new Runnable() {
-        @Override public void run() {
-            if (!running) return;
-            long now = System.nanoTime();
-            float dt = Math.min(0.05f, (now - last) / 1e9f);
-            last = now;
-            step(dt);
-            invalidate();
-            handler.postDelayed(this, 16);
-        }
-    };
-
-    public GameView(Context ctx, int count) {
-        super(ctx);
-        dp = ctx.getResources().getDisplayMetrics().density;
-        u = 22f * dp;
-        this.count = Math.max(4, Math.min(12, count));
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        tp.setTextAlign(Paint.Align.CENTER);
-    }
-
-    // ------------------------------------------------------------ disaridan kontrol
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Build Debug APK
+        run: |
+          gradle wrapper --gradle-version 8.5
+          ./gradlew assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AmongUs-App-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
