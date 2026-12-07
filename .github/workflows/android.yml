@@ -10,26 +10,72 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Gradle 8.5 Kur ve APK Derle
+      - name: Dogrudan APK Derle
         run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-          mkdir -p app/src/main/java/com/hero/overlay
-          echo "include ':app'" > settings.gradle
-          echo "android.useAndroidX=true" > gradle.properties
-          echo "buildscript { repositories { google(); mavenCentral() } dependencies { classpath 'com.android.tools.build:gradle:8.2.2' } }" > build.gradle
-          echo "allprojects { repositories { google(); mavenCentral() } }" >> build.gradle
-          echo "plugins { id 'com.android.application' }" > app/build.gradle
-          echo "android { namespace 'com.hero.overlay'; compileSdk 34; defaultConfig { applicationId 'com.hero.overlay'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' } }" >> app/build.gradle
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
+          PL=$(ls -d $ANDROID_HOME/platforms/android-* | tail -n 1)/android.jar
+          mkdir -p src/com/hero/overlay obj bin
           NS=$(echo "aHR0cDovL3NjaGVtYXMuYW5kcm9pZC5jb20vYXBrL3Jlcy9hbmRyb2lk" | base64 -d)
-          echo "<manifest xmlns:android=\"$NS\"><uses-permission android:name=\"android.permission.SYSTEM_ALERT_WINDOW\"/><application android:label=\"Hero Overlay\" android:theme=\"@android:style/Theme.Material.NoActionBar\"><activity android:name=\".MainActivity\" android:exported=\"true\"><intent-filter><action android:name=\"android.intent.action.MAIN\"/><category android:name=\"android.intent.category.LAUNCHER\"/></intent-filter></activity><service android:name=\".OverlayService\" android:exported=\"false\"/></application></manifest>" > app/src/main/AndroidManifest.xml
-          echo 'package com.hero.overlay; import android.app.*; import android.content.Intent; import android.graphics.Color; import android.net.Uri; import android.os.Bundle; import android.provider.Settings; import android.widget.*; public class MainActivity extends Activity { String[] herolar = {"Kertenkele","Kedi","Kopek","Tilki","Tavsan","Sincap","Kurbaga","Fare","Panda","Ayi","Aslan","Kaplan","Kurt","Rakun","Kirpi","Kaplumbaga","Yilan","Orumcek","Akrep","Penguen","Baykus","Papagan","Kartal","Guvercin","Kopekbaligi","Yunus","Ahtapot","Bukalemun","Ejderha","T-Rex","Ninja","Astronot","Sovalye","Korsan","Sihirbaz","Robot Adam","Kovboy","Super Kahraman","Dedektif","Kasif"}; protected void onCreate(Bundle b) { super.onCreate(b); ScrollView sv = new ScrollView(this); sv.setBackgroundColor(Color.parseColor("#1e1e2e")); LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(32,32,32,32); Button stop = new Button(this); stop.setText("KARAKTERI KAPAT"); stop.setBackgroundColor(Color.RED); stop.setTextColor(Color.WHITE); stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class))); l.addView(stop); for(String h : herolar){ Button btn = new Button(this); btn.setText(h); btn.setOnClickListener(v -> baslat(h)); l.addView(btn); } sv.addView(l); setContentView(sv); } void baslat(String h){ if(!Settings.canDrawOverlays(this)){ startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName()))); return; } Intent i = new Intent(this, OverlayService.class); i.putExtra("hero", h); startService(i); finish(); } }' > app/src/main/java/com/hero/overlay/MainActivity.java
-          echo 'package com.hero.overlay; import android.app.Service; import android.content.Intent; import android.graphics.*; import android.os.*; import android.util.DisplayMetrics; import android.view.*; import java.util.Random; public class OverlayService extends Service { WindowManager wm; HeroView v; String hero="Kertenkele"; public int onStartCommand(Intent i, int f, int id){ if(i!=null && i.hasExtra("hero")) hero=i.getStringExtra("hero"); if(v!=null){ v.hero=hero; return START_STICKY; } wm=(WindowManager)getSystemService(WINDOW_SERVICE); v=new HeroView(this,hero); WindowManager.LayoutParams p=new WindowManager.LayoutParams(240,240,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,PixelFormat.TRANSLUCENT); p.gravity=Gravity.TOP|Gravity.LEFT; p.x=200; p.y=400; v.p=p; v.wm=wm; wm.addView(v,p); return START_STICKY; } public void onDestroy(){ super.onDestroy(); if(v!=null&&wm!=null) wm.removeView(v); } public IBinder onBind(Intent i){ return null; } static class HeroView extends View { Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG); WindowManager.LayoutParams p; WindowManager wm; String hero; float vx=5f,vy=4f,faz=0f; int sw=1080,sh=2200; Random r=new Random(); Handler h=new Handler(Looper.getMainLooper()); HeroView(Service c, String hr){ super(c); hero=hr; DisplayMetrics dm=c.getResources().getDisplayMetrics(); sw=dm.widthPixels; sh=dm.heightPixels; h.post(loop); } Runnable loop=new Runnable(){ public void run(){ if(p!=null&&wm!=null){ faz+=0.25f; if(r.nextInt(60)==0){ vx=(r.nextFloat()-0.5f)*14f; vy=(r.nextFloat()-0.5f)*14f; } p.x+=(int)vx; p.y+=(int)vy; if(p.x<0||p.x>sw-220) vx=-vx; if(p.y<50||p.y>sh-260) vy=-vy; try{ wm.updateViewLayout(HeroView.this,p); }catch(Exception e){} } invalidate(); h.postDelayed(this,25); } }; public boolean onTouchEvent(MotionEvent e){ if(e.getAction()==MotionEvent.ACTION_DOWN){ vx=(r.nextBoolean()?1:-1)*16f; vy=(r.nextBoolean()?1:-1)*16f; return true; } return super.onTouchEvent(e); } protected void onDraw(Canvas c){ float cx=120,cy=120,s=(float)Math.sin(faz)*12f; pt.setColor(Color.parseColor("#4ea825")); if(hero.equals("Ahtapot")) pt.setColor(Color.parseColor("#9b5de5")); else if(hero.equals("Ninja")) pt.setColor(Color.DKGRAY); else if(hero.equals("Tilki")) pt.setColor(Color.parseColor("#e85d25")); c.drawCircle(cx,cy,42,pt); c.drawCircle(cx-25,cy+s,22,pt); c.drawCircle(cx+25,cy-s,22,pt); pt.setColor(Color.WHITE); c.drawCircle(cx-14,cy-10,10,pt); c.drawCircle(cx+14,cy-10,10,pt); pt.setColor(Color.BLACK); c.drawCircle(cx-14,cy-10,5,pt); c.drawCircle(cx+14,cy-10,5,pt); pt.setColor(Color.WHITE); pt.setTextSize(26); pt.setTextAlign(Paint.Align.CENTER); c.drawText(hero,cx,cy-55,pt); } } }' > app/src/main/java/com/hero/overlay/OverlayService.java
-          GURL=$(echo "aHR0cHM6Ly9zZXJ2aWNlcy5ncmFkbGUub3JnL2Rpc3RyaWJ1dGlvbnMvZ3JhZGxlLTguNS1iaW4uemlw" | base64 -d)
-          curl -sL "$GURL" -o gradle.zip && unzip -q gradle.zip
-          ./gradle-8.5/bin/gradle assembleDebug
+          printf '<manifest xmlns:android="%s" package="com.hero.overlay"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/><uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/><application android:label="Hero Overlay"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity><service android:name=".OverlayService" android:exported="false"/></application></manifest>' "$NS" > AndroidManifest.xml
+          cat << 'EOF' > src/com/hero/overlay/MainActivity.java
+          package com.hero.overlay;
+          import android.app.*; import android.content.Intent; import android.graphics.Color; import android.net.Uri; import android.os.Bundle; import android.provider.Settings; import android.widget.*;
+          public class MainActivity extends Activity {
+              String[] herolar = {"Kertenkele","Kedi","Kopek","Tilki","Tavsan","Sincap","Kurbaga","Fare","Panda","Ayi","Aslan","Kaplan","Kurt","Rakun","Kirpi","Kaplumbaga","Yilan","Orumcek","Akrep","Penguen","Baykus","Papagan","Kartal","Guvercin","Kopekbaligi","Yunus","Ahtapot","Bukalemun","Ejderha","T-Rex","Ninja","Astronot","Sovalye","Korsan","Sihirbaz","Robot Adam","Kovboy","Super Kahraman","Dedektif","Kasif"};
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  ScrollView sv = new ScrollView(this); sv.setBackgroundColor(Color.parseColor("#1e1e2e"));
+                  LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); l.setPadding(32,32,32,32);
+                  Button stop = new Button(this); stop.setText("KARAKTERI KAPAT"); stop.setBackgroundColor(Color.RED); stop.setTextColor(Color.WHITE);
+                  stop.setOnClickListener(v -> stopService(new Intent(this, OverlayService.class))); l.addView(stop);
+                  for(String h : herolar){ Button btn = new Button(this); btn.setText(h); btn.setOnClickListener(v -> baslat(h)); l.addView(btn); }
+                  sv.addView(l); setContentView(sv);
+              }
+              void baslat(String h){
+                  if(!Settings.canDrawOverlays(this)){ startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:"+getPackageName()))); return; }
+                  Intent i = new Intent(this, OverlayService.class); i.putExtra("hero", h); startService(i); finish();
+              }
+          }
+          EOF
+          cat << 'EOF' > src/com/hero/overlay/OverlayService.java
+          package com.hero.overlay;
+          import android.app.Service; import android.content.Intent; import android.graphics.*; import android.os.*; import android.util.DisplayMetrics; import android.view.*; import java.util.Random;
+          public class OverlayService extends Service {
+              WindowManager wm; HeroView v; String hero="Kertenkele";
+              public int onStartCommand(Intent i, int f, int id){
+                  if(i!=null && i.hasExtra("hero")) hero=i.getStringExtra("hero");
+                  if(v!=null){ v.hero=hero; return START_STICKY; }
+                  wm=(WindowManager)getSystemService(WINDOW_SERVICE); v=new HeroView(this,hero);
+                  WindowManager.LayoutParams p=new WindowManager.LayoutParams(240,240,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,PixelFormat.TRANSLUCENT);
+                  p.gravity=Gravity.TOP|Gravity.LEFT; p.x=200; p.y=400; v.p=p; v.wm=wm; wm.addView(v,p); return START_STICKY;
+              }
+              public void onDestroy(){ super.onDestroy(); if(v!=null&&wm!=null) wm.removeView(v); }
+              public IBinder onBind(Intent i){ return null; }
+              static class HeroView extends View {
+                  Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG); WindowManager.LayoutParams p; WindowManager wm; String hero; float vx=5f,vy=4f,faz=0f; int sw=1080,sh=2200; Random r=new Random(); Handler h=new Handler(Looper.getMainLooper());
+                  HeroView(Service c, String hr){ super(c); hero=hr; DisplayMetrics dm=c.getResources().getDisplayMetrics(); sw=dm.widthPixels; sh=dm.heightPixels; h.post(loop); }
+                  Runnable loop=new Runnable(){ public void run(){ if(p!=null&&wm!=null){ faz+=0.25f; if(r.nextInt(60)==0){ vx=(r.nextFloat()-0.5f)*14f; vy=(r.nextFloat()-0.5f)*14f; } p.x+=(int)vx; p.y+=(int)vy; if(p.x<0||p.x>sw-220) vx=-vx; if(p.y<50||p.y>sh-260) vy=-vy; try{ wm.updateViewLayout(HeroView.this,p); }catch(Exception e){} } invalidate(); h.postDelayed(this,25); } };
+                  public boolean onTouchEvent(MotionEvent e){ if(e.getAction()==MotionEvent.ACTION_DOWN){ vx=(r.nextBoolean()?1:-1)*16f; vy=(r.nextBoolean()?1:-1)*16f; return true; } return super.onTouchEvent(e); }
+                  protected void onDraw(Canvas c){
+                      float cx=120,cy=120,s=(float)Math.sin(faz)*12f; pt.setColor(Color.parseColor("#4ea825"));
+                      if(hero.equals("Ahtapot")) pt.setColor(Color.parseColor("#9b5de5")); else if(hero.equals("Ninja")) pt.setColor(Color.DKGRAY); else if(hero.equals("Tilki")) pt.setColor(Color.parseColor("#e85d25"));
+                      c.drawCircle(cx,cy,42,pt); c.drawCircle(cx-25,cy+s,22,pt); c.drawCircle(cx+25,cy-s,22,pt);
+                      pt.setColor(Color.WHITE); c.drawCircle(cx-14,cy-10,10,pt); c.drawCircle(cx+14,cy-10,10,pt);
+                      pt.setColor(Color.BLACK); c.drawCircle(cx-14,cy-10,5,pt); c.drawCircle(cx+14,cy-10,5,pt);
+                      pt.setColor(Color.WHITE); pt.setTextSize(26); pt.setTextAlign(Paint.Align.CENTER); c.drawText(hero,cx,cy-55,pt);
+                  }
+              }
+          }
+          EOF
+          $BT/aapt package -f -m -J src -M AndroidManifest.xml -I "$PL"
+          javac -source 1.8 -target 1.8 -bootclasspath "$PL" -d obj $(find src -name "*.java")
+          $BT/d8 --lib "$PL" --output bin $(find obj -name "*.class")
+          $BT/aapt package -f -M AndroidManifest.xml -I "$PL" -F bin/unsigned.apk bin
+          $BT/zipalign -f 4 bin/unsigned.apk bin/aligned.apk
+          keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          $BT/apksigner sign --ks debug.keystore --ks-pass pass:android --out HeroOverlay.apk bin/aligned.apk
       - name: APK Yukle
         uses: actions/upload-artifact@v4
         with:
           name: HeroOverlay-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: HeroOverlay.apk
