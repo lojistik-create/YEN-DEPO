@@ -9,9 +9,19 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - name: Gradle Kur ve APK Derle
+      - name: Dosyalari Duzenle ve APK Derle
         working-directory: ./HeroAndroid
         run: |
+          sed -i 's|http://android.com|http://android.com|g' app/src/main/AndroidManifest.xml
+          cat << 'EOF' > build.gradle
+          buildscript {
+              repositories { google(); mavenCentral() }
+              dependencies { classpath 'com.android.tools.build:gradle:8.2.0' }
+          }
+          allprojects {
+              repositories { google(); mavenCentral() }
+          }
+          EOF
           sudo apt-get update && sudo apt-get install -y gradle
           gradle wrapper --gradle-version 8.5
           chmod +x gradlew
